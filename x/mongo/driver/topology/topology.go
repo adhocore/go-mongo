@@ -149,7 +149,14 @@ func New(cfg *Config) (*Topology, error) {
 	}
 
 	if t.cfg.URI != "" {
-		connStr, err := connstring.Parse(t.cfg.URI)
+		// Resolving the SRV records again must apply the same verification that ApplyURI applied.
+		// Otherwise a host that the user's suffix or validator accepts would make this fail.
+		parseOpts := connstring.ParseOptions{SRVHostValidator: t.cfg.SRVHostValidator}
+		if t.cfg.SRVAllowedHostsSuffix != "" {
+			parseOpts.SRVAllowedHostsSuffix = &t.cfg.SRVAllowedHostsSuffix
+		}
+
+		connStr, err := connstring.ParseWithOptions(t.cfg.URI, parseOpts)
 		if err != nil {
 			return nil, err
 		}
@@ -436,17 +443,17 @@ func (t *Topology) Subscribe() (*driver.Subscription, error) {
 		return nil, errors.New("cannot subscribe to Topology that is not connected")
 	}
 	ch := make(chan description.Topology, 1)
-	td, ok := t.desc.Load().(description.Topology)
-	if !ok {
-		td = description.Topology{}
-	}
-	ch <- td
 
 	t.subLock.Lock()
 	defer t.subLock.Unlock()
 	if t.subscriptionsClosed {
 		return nil, ErrSubscribeAfterClosed
 	}
+	td, ok := t.desc.Load().(description.Topology)
+	if !ok {
+		td = description.Topology{}
+	}
+	ch <- td
 	id := t.currentSubscriberID
 	t.subscribers[id] = ch
 	t.currentSubscriberID++
@@ -774,7 +781,12 @@ func (t *Topology) pollSRVRecords(hosts string) {
 			break
 		}
 
-		parsedHosts, err := t.dnsResolver.ParseHosts(hosts, t.cfg.SRVServiceName, false)
+		parsedHosts, err := t.dnsResolver.ParseHosts(hosts, dns.ParseHostsOptions{
+			SRVServiceName:     t.cfg.SRVServiceName,
+			AllowedHostsSuffix: t.cfg.SRVAllowedHostsSuffix,
+			HostValidator:      t.cfg.SRVHostValidator,
+			StopOnErr:          false,
+		})
 		// DNS problem or no verified hosts returned
 		if err != nil || len(parsedHosts) == 0 {
 			if !t.pollHeartbeatTime.Load().(bool) {
